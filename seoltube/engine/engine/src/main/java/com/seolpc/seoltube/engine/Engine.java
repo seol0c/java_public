@@ -22,6 +22,7 @@ import org.schabi.newpipe.extractor.localization.ContentCountry;
 import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.playlist.PlaylistExtractor;
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo;
+import org.schabi.newpipe.extractor.search.SearchExtractor;
 import org.schabi.newpipe.extractor.search.SearchInfo;
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.DeliveryMethod;
@@ -58,7 +59,7 @@ import java.util.regex.Pattern;
  * 앱은 이 클래스를 이름으로 불러 call(요청 JSON) 만 부른다. 앱과 엔진 사이에 같은 클래스를 나눠 갖지 않으므로
  * NewPipe 가 안쪽을 바꿔도 앱은 다시 깔 필요가 없다.
  *
- * 요청 {"m":"init","cache":폴더} {"m":"version"} {"m":"audio","id":"영상ID"} {"m":"streams","id":..} {"m":"search","q":..} {"m":"related","id":..} {"m":"suggest","q":..} {"m":"music","q":..,"part":1|2} {"m":"shorts","token"?,"vd"?,"cv"?,"seed"?} {"m":"shortsSearch","q":..}
+ * 요청 {"m":"init","cache":폴더} {"m":"version"} {"m":"audio","id":"영상ID"} {"m":"streams","id":..} {"m":"search","q":..,"page"?} {"m":"related","id":..} {"m":"suggest","q":..} {"m":"music","q":..,"part":1|2} {"m":"shorts","token"?,"vd"?,"cv"?,"seed"?} {"m":"shortsSearch","q":..}
  * {"m":"comments","id":..,"page"?:{..}} (page 는 앞 응답의 next 또는 댓글의 replies 를 그대로)
  * {"m":"heatmap","id":..} 많이 본 구간
  * {"m":"channel","url":채널 주소,"tab":"videos"|"shorts","sort"?:"popular","cid"?,"page"?} 채널(처음: 이름, 그림, 구독자 + 목록. 다음: cid 와 page 로 목록만)
@@ -93,7 +94,7 @@ public final class Engine {
                 case "init": r = init(q); break;
                 case "audio": r = audio(q.getString("id")); break;
                 case "streams": r = streams(q.getString("id")); break;
-                case "search": r = search(q.getString("q")); break;
+                case "search": r = search(q); break;
                 case "related": r = related(q.getString("id")); break;
                 case "suggest": r = suggest(q.getString("q")); break;
                 case "music": r = music(q.getString("q"), q.optInt("part", 0)); break;
@@ -224,10 +225,26 @@ public final class Engine {
                 .put("hls", info.getHlsUrl() == null ? "" : info.getHlsUrl());
     }
 
-    private static JSONObject search(final String query) throws Exception {
-        final SearchInfo info = SearchInfo.getInfo(koFetched(yt().getSearchExtractor(
-                yt().getSearchQHFactory().fromQuery(query, Collections.singletonList("videos"), ""))));
-        return new JSONObject().put("items", items(info.getRelatedItems()));
+    /**
+     * 영상 검색(유튜브 검색의 "동영상" 거르기, 관련순). 첫 쪽 20개쯤, next 로 다음 쪽(형님 2026-12-06 "영상을 검색할 때 시원찮게 나온다":
+     * 전에는 첫 쪽만 돌려줘 20개에서 끝났다). 요청 {q, page?}, 응답 {items, next?}.
+     */
+    private static JSONObject search(final JSONObject q) throws Exception {
+        final String query = q.getString("q");
+        final JSONObject pj = q.optJSONObject("page");
+        final SearchExtractor ex = yt().getSearchExtractor(
+                yt().getSearchQHFactory().fromQuery(query, Collections.singletonList("videos"), ""));
+        final JSONObject r = new JSONObject();
+        if (pj == null) {
+            final SearchInfo info = SearchInfo.getInfo(koFetched(ex));
+            r.put("items", items(info.getRelatedItems()));
+            if (Page.isValid(info.getNextPage())) r.put("next", pageJson(info.getNextPage()));
+        } else {
+            final ListExtractor.InfoItemsPage<InfoItem> pg = ko(ex).getPage(pageOf(pj));
+            r.put("items", items(pg.getItems()));
+            if (Page.isValid(pg.getNextPage())) r.put("next", pageJson(pg.getNextPage()));
+        }
+        return r;
     }
 
     /**
