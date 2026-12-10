@@ -193,6 +193,10 @@ public final class Engine {
         final JSONObject r = base(info);
         final String lt = localTitle(ex);
         if (!lt.isEmpty()) r.put("title", lt);
+        // 많이 본 구간도 NewPipe 가 이미 받아 둔 next 응답에서(있으면). 앱은 이것이 있으면 heatmap 을 따로 묻지 않는다
+        // (형님 2026-12-11 유튜브가 집 인터넷 주소를 봇으로 의심해 막음 → 영상 하나에 유튜브 요청을 하나 줄인다)
+        final JSONArray hm = localHeat(ex);
+        if (hm.length() > 0) r.put("heatmap", hm);
         details(info, r);
         final JSONArray vo = new JSONArray();
         for (VideoStream v : info.getVideoOnlyStreams()) {
@@ -489,6 +493,48 @@ public final class Engine {
             return t == null ? "" : t.trim();
         } catch (Throwable e) {
             return "";
+        }
+    }
+
+    /** NewPipe 가 받아 둔 next 응답에서 많이 본 구간(markers, intensityScoreNormalized). 없으면 빈 배열(요청을 더 하지 않음) */
+    private static JSONArray localHeat(final Object extractor) {
+        final JSONArray out = new JSONArray();
+        try {
+            final Field f = extractor.getClass().getDeclaredField("nextResponse");
+            f.setAccessible(true);
+            heatIn(f.get(extractor), out, 0);
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static void heatIn(final Object o, final JSONArray out, final int depth) throws Exception {
+        if (out.length() > 0 || depth > 40) return;
+        if (o instanceof Map) {
+            final Map<?, ?> j = (Map<?, ?>) o;
+            final Object m = j.get("markers");
+            if (m instanceof List && !((List<?>) m).isEmpty() && ((List<?>) m).get(0) instanceof Map
+                    && ((Map<?, ?>) ((List<?>) m).get(0)).containsKey("intensityScoreNormalized")) {
+                for (Object x : (List<?>) m) {
+                    if (!(x instanceof Map)) continue;
+                    final Map<?, ?> k = (Map<?, ?>) x;
+                    out.put(new JSONArray().put(num(k.get("startMillis"))).put(num(k.get("durationMillis")))
+                            .put(k.get("intensityScoreNormalized") instanceof Number ? ((Number) k.get("intensityScoreNormalized")).doubleValue() : 0));
+                }
+                return;
+            }
+            for (Object v : j.values()) heatIn(v, out, depth + 1);
+        } else if (o instanceof List) {
+            for (Object v : (List<?>) o) heatIn(v, out, depth + 1);
+        }
+    }
+
+    private static long num(final Object o) {
+        if (o instanceof Number) return ((Number) o).longValue();
+        try {
+            return o == null ? 0 : Long.parseLong(o.toString());
+        } catch (NumberFormatException e) {
+            return 0;
         }
     }
 
