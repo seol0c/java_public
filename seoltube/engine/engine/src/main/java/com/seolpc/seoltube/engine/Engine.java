@@ -23,6 +23,7 @@ import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.playlist.PlaylistExtractor;
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo;
 import org.schabi.newpipe.extractor.search.SearchExtractor;
+import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubePlaylistExtractor;
 import org.schabi.newpipe.extractor.search.SearchInfo;
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.DeliveryMethod;
@@ -66,6 +67,7 @@ import java.util.regex.Pattern;
  * {"m":"feed","channels":[채널 주소...]} 구독한 채널들의 새 영상(RSS)
  * {"m":"radio","id":..,"page"?} 노래 라디오(유튜브 뮤직처럼 이 곡에서 이어지는 노래들, 자동 믹스 RDAMVM)
  * {"m":"playlist","list":..,"page"?} 공개 재생목록 하나(차트 사이트가 막히면 공식 차트 재생목록)
+ * {"m":"musicHome"} 유튜브 음악 채널 첫 화면(분류마다 재생목록, 영상). 목록 안의 곡은 playlist 로 받는다
  * 응답 {"ok":true, ...} 또는 {"ok":false,"error":"..."}
  * 응답에 칸을 더하는 것은 API 를 올리지 않는다(앱은 모르는 칸을 무시). 있던 칸을 바꾸거나 뺄 때만 올린다.
  */
@@ -106,6 +108,7 @@ public final class Engine {
                 case "feed": r = feed(q); break;
                 case "radio": r = radio(q); break;
                 case "playlist": r = playlist(q); break;
+                case "musicHome": r = musicHome(); break;
                 default: throw new IllegalArgumentException("모르는 요청: " + m);
             }
             return r.put("ok", true).toString();
@@ -450,6 +453,118 @@ public final class Engine {
             final JSONArray a = (JSONArray) o;
             for (int i = 0; i < a.length(); i++) collect(a.opt(i), key, out);
         }
+    }
+
+    /** 유튜브 "음악" 채널(유튜브가 직접 고르고 날마다 갈아 주는 재생목록 묶음). 로그인 없이 열린다 */
+    private static final String MUSIC_CHANNEL = "UC-9-kyTW8ZkZNDHQJ6FgpwQ";
+
+    /**
+     * 음악 채널 첫 화면(형님 2026-12-30 YMusic 의 "인기 음악" 화면처럼). NewPipe 는 채널 첫 화면의 선반을 읽지 않아 직접:
+     * youtubei/v1/browse 한 번에 분류(선반)와 그 안의 재생목록, 영상이 모두 온다. 곡은 누를 때 playlist 로 받는다.
+     * 응답 {shelves:[{title, list?(분류 전체가 재생목록이면 그 ID), items:[{type:"playlist"|"video", id, title, thumb, badge("99곡", "4:59"), meta:[글...]}]}]}
+     */
+    private static JSONObject musicHome() throws Exception {
+        final JSONObject body = new JSONObject().put("context", webContext(WEB_VERSION, null)).put("browseId", MUSIC_CHANNEL);
+        final JSONObject res = new JSONObject(postJson(YT_API + "browse?prettyPrint=false", body));
+        final List<JSONObject> found = new ArrayList<>();
+        collect(res, "richShelfRenderer", found);
+        if (found.isEmpty()) collect(res, "shelfRenderer", found);
+        final JSONArray shelves = new JSONArray();
+        for (JSONObject sh : found) {
+            final JSONObject tt = sh.optJSONObject("title");
+            final String title = text(tt);
+            final List<JSONObject> lock = new ArrayList<>();
+            collect(sh.opt("contents") != null ? sh.opt("contents") : sh.opt("content"), "lockupViewModel", lock);
+            final JSONArray items = new JSONArray();
+            final Set<String> seen = new HashSet<>();
+            for (JSONObject x : lock) {
+                final String id = x.optString("contentId", "");
+                final String ct = x.optString("contentType", "");
+                final String type = ct.endsWith("_VIDEO") ? "video" : ct.endsWith("_PLAYLIST") || ct.endsWith("_ALBUM") || ct.endsWith("_STATION") ? "playlist" : "";
+                if (id.isEmpty() || type.isEmpty() || !seen.add(id)) continue;
+                final JSONObject md = x.optJSONObject("metadata") == null ? null : x.optJSONObject("metadata").optJSONObject("lockupMetadataViewModel");
+                final String name = md == null ? "" : text(md.optJSONObject("title"));
+                if (name.isEmpty()) continue;
+                // 아랫줄 글(올린 이, "오늘 업데이트됨" 등). 누르는 글("전체 재생목록 보기")은 뺀다
+                final JSONArray meta = new JSONArray();
+                final List<JSONObject> parts = new ArrayList<>();
+                if (md != null) collectParts(md.opt("metadata"), parts);
+                for (JSONObject pt : parts) {
+                    final String s = text(pt.optJSONObject("text"));
+                    if (!s.isEmpty() && !s.contains("재생목록 보기")) meta.put(s);
+                }
+                final List<JSONObject> badges = new ArrayList<>();
+                collect(x.opt("contentImage"), "thumbnailBadgeViewModel", badges);
+                final String badge = badges.isEmpty() ? "" : badges.get(0).optString("text", "");
+                items.put(new JSONObject().put("type", type).put("id", id).put("title", name)
+                        .put("thumb", lockupThumb(x.opt("contentImage"))).put("badge", badge).put("meta", meta));
+            }
+            if (title.isEmpty() || items.length() == 0) continue;
+            final JSONObject o = new JSONObject().put("title", title).put("items", items);
+            // 분류 이름을 누르면 가는 재생목록(이번 주 베스트처럼 분류 전체가 재생목록 하나일 때)
+            final List<JSONObject> be = new ArrayList<>();
+            collect(tt, "browseEndpoint", be);
+            final String bid = be.isEmpty() ? "" : be.get(0).optString("browseId", "");
+            if (bid.startsWith("VL") && bid.length() > 4) o.put("list", bid.substring(2));
+            shelves.put(o);
+        }
+        if (shelves.length() == 0) throw new IllegalStateException("음악 목록이 비어 있습니다");
+        return new JSONObject().put("shelves", shelves);
+    }
+
+    /** {simpleText} / {content} / {runs:[{text}]} 어느 모양이든 글로 */
+    private static String text(final JSONObject o) {
+        if (o == null) return "";
+        String s = o.optString("simpleText", "");
+        if (s.isEmpty()) s = o.optString("content", "");
+        if (s.isEmpty() && o.optJSONArray("runs") != null) {
+            final StringBuilder sb = new StringBuilder();
+            final JSONArray runs = o.optJSONArray("runs");
+            for (int i = 0; i < runs.length(); i++) if (runs.optJSONObject(i) != null) sb.append(runs.optJSONObject(i).optString("text", ""));
+            s = sb.toString();
+        }
+        return s.trim();
+    }
+
+    /** metadataRows 의 metadataParts 를 순서대로(줄, 칸 순서 그대로) */
+    private static void collectParts(final Object o, final List<JSONObject> out) {
+        if (o instanceof JSONObject) {
+            final JSONObject j = (JSONObject) o;
+            final JSONArray p = j.optJSONArray("metadataParts");
+            if (p != null) {
+                for (int i = 0; i < p.length(); i++) if (p.optJSONObject(i) != null) out.add(p.optJSONObject(i));
+                return;
+            }
+            final Iterator<String> it = j.keys();
+            while (it.hasNext()) collectParts(j.opt(it.next()), out);
+        } else if (o instanceof JSONArray) {
+            final JSONArray a = (JSONArray) o;
+            for (int i = 0; i < a.length(); i++) collectParts(a.opt(i), out);
+        }
+    }
+
+    /** 목록 줄에 쓸 그림 하나: 폭 300 이상 중 가장 작은 것, 없으면 가장 큰 것 */
+    private static String lockupThumb(final Object image) {
+        final List<JSONObject> tv = new ArrayList<>();
+        collect(image, "image", tv);
+        String best = "";
+        int bw = 0;
+        for (JSONObject im : tv) {
+            final JSONArray src = im.optJSONArray("sources");
+            if (src == null) continue;
+            for (int i = 0; i < src.length(); i++) {
+                final JSONObject so = src.optJSONObject(i);
+                if (so == null || so.optString("url").isEmpty()) continue;
+                final int w = so.optInt("width", 0);
+                final boolean better = best.isEmpty() || (bw < 300 ? w > bw : w >= 300 && w < bw);
+                if (better) {
+                    best = so.optString("url");
+                    bw = w;
+                }
+            }
+            if (!best.isEmpty()) break;
+        }
+        return best.startsWith("//") ? "https:" + best : best;
     }
 
     /** 검색어 추천(입력하는 동안). 가벼운 요청 하나. 다른 요청처럼 한국어, 한국으로 */
@@ -942,7 +1057,12 @@ public final class Engine {
     private static JSONObject playlist(final JSONObject q) throws Exception {
         final String list = q.getString("list");
         if (!list.matches("[A-Za-z0-9_-]{2,64}")) throw new IllegalArgumentException("재생목록 ID 가 이상합니다");
-        final PlaylistExtractor ex = ko(yt().getPlaylistExtractor("https://www.youtube.com/playlist?list=" + list));
+        final String purl = "https://www.youtube.com/playlist?list=" + list;
+        // 유튜브 뮤직 편집 목록(RDCLAK...)은 NewPipe 가 믹스로 보고 24곡씩, 그것도 같은 곡을 되풀이해 준다.
+        // 실제로는 보통 재생목록이라 재생목록 읽기로 직접 읽는다(한 번에 100곡까지, 순서 그대로)
+        final PlaylistExtractor ex = ko(list.startsWith("RDCLAK")
+                ? new YoutubePlaylistExtractor(yt(), new ListLinkHandler(purl, purl, list, Collections.emptyList(), ""))
+                : yt().getPlaylistExtractor(purl));
         final JSONObject pj = q.optJSONObject("page");
         final JSONObject r = new JSONObject();
         if (pj == null) {

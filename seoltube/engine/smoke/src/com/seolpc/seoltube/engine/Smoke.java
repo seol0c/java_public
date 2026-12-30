@@ -64,6 +64,16 @@ public final class Smoke {
             }
         }
 
+        // 음악 채널 첫 화면(앱의 인기 탭). NewPipe 가 아니라 엔진이 직접 읽으므로 유튜브가 모양을 바꾸면 여기서 먼저 안다.
+        // 인기 탭 하나만 비는 것이라 빌드를 막지는 않고 경고만 한다
+        final JSONObject mh = call(e, new JSONObject().put("m", "musicHome"));
+        final JSONArray sh = mh.optJSONArray("shelves");
+        if (!mh.optBoolean("ok") || sh == null || sh.length() < 3) {
+            System.out.println("::warning::음악 채널 화면을 읽지 못했습니다: " + mh.optString("error"));
+        } else {
+            System.out.println("  분류 " + sh.length() + "개, 첫 분류 " + sh.getJSONObject(0).optString("title"));
+        }
+
         System.out.println(bad == 0 ? "시험 통과" : "시험 실패 " + bad);
         System.exit(bad == 0 ? 0 : 1);
     }
