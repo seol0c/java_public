@@ -16,7 +16,6 @@ import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo;
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs;
 import org.schabi.newpipe.extractor.comments.CommentsInfo;
 import org.schabi.newpipe.extractor.comments.CommentsInfoItem;
-import org.schabi.newpipe.extractor.feed.FeedInfo;
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler;
 import org.schabi.newpipe.extractor.localization.ContentCountry;
 import org.schabi.newpipe.extractor.localization.Localization;
@@ -971,9 +970,72 @@ public final class Engine {
         return null;
     }
 
+    /** 채널의 영상만 목록 RSS(Atom)를 읽는다. 항목 모양은 items() 와 같다(길이는 RSS 에 없어 -1) */
+    private static JSONArray videosRss(final String channelId, final String url) throws Exception {
+        final JSONArray out = new JSONArray();
+        final org.schabi.newpipe.extractor.downloader.Response r = NewPipe.getDownloader().get(
+                "https://www.youtube.com/feeds/videos.xml?playlist_id=UULF" + channelId.substring(2));
+        if (r.responseCode() != 200) return out;
+        final String[] entries = r.responseBody().split("<entry>");
+        for (int i = 1; i < entries.length; i++) {
+            final String e = entries[i];
+            final String id = rssTag(e, "<yt:videoId>([^<]+)</yt:videoId>");
+            if (id.isEmpty()) continue;
+            long time = 0;
+            try {
+                time = java.time.OffsetDateTime.parse(rssTag(e, "<published>([^<]+)</published>")).toInstant().toEpochMilli();
+            } catch (Exception ignored) {
+            }
+            long views = -1;
+            try {
+                views = Long.parseLong(rssTag(e, "<media:statistics views=\"(\\d+)\""));
+            } catch (Exception ignored) {
+            }
+            out.put(new JSONObject()
+                    .put("id", id)
+                    .put("title", unXml(rssTag(e, "<title>([^<]*)</title>")))
+                    .put("uploader", unXml(rssTag(e, "<name>([^<]*)</name>")))
+                    .put("duration", -1)
+                    .put("views", views)
+                    .put("shorts", false)
+                    .put("when", "")
+                    .put("time", time)
+                    .put("channel", url)   // 앱이 채널별로 거를 수 있게(구독한 주소 그대로)
+                    .put("thumb", "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg"));
+        }
+        return out;
+    }
+
+    private static String rssTag(final String entry, final String regex) {
+        final Matcher m = Pattern.compile(regex).matcher(entry);
+        return m.find() ? m.group(1).trim() : "";
+    }
+
+    /** XML 글자 표기(&amp; &lt; &#39; 등)를 글자로 */
+    private static String unXml(final String s) {
+        if (s.indexOf('&') < 0) return s;
+        final Matcher m = Pattern.compile("&(#x?[0-9A-Fa-f]+|amp|lt|gt|quot|apos);").matcher(s);
+        final StringBuffer b = new StringBuffer();
+        while (m.find()) {
+            final String k = m.group(1);
+            String v;
+            try {
+                v = k.equals("amp") ? "&" : k.equals("lt") ? "<" : k.equals("gt") ? ">" : k.equals("quot") ? "\"" : k.equals("apos") ? "'"
+                        : new String(Character.toChars(k.startsWith("#x") || k.startsWith("#X")
+                        ? Integer.parseInt(k.substring(2), 16) : Integer.parseInt(k.substring(1))));
+            } catch (Exception x) {
+                v = m.group();
+            }
+            m.appendReplacement(b, Matcher.quoteReplacement(v));
+        }
+        m.appendTail(b);
+        return b.toString();
+    }
+
     /**
      * 구독(앱 안, 형님 2026-11-12 "자체적으로 구독, 최신 나오면 보여 주고"). {"m":"feed","channels":[채널 주소...]}
      * 채널마다 유튜브 RSS(가벼움, 최근 15개쯤)를 넷씩 함께 받아 하나로. 응답 {items:[..., time(올린 때 ms)], failed:n}
+     * 영상만 준다(쇼츠, 생방송은 뺀다. 엔진 82 부터, 아래 channelNew)
      */
     private static JSONObject feed(final JSONObject q) throws Exception {
         final JSONArray ch = q.optJSONArray("channels");
@@ -998,14 +1060,21 @@ public final class Engine {
         return new JSONObject().put("items", out).put("failed", failed);
     }
 
+    private static final Pattern CHANNEL_ID = Pattern.compile("/channel/(UC[0-9A-Za-z_-]{22})");
+
     /**
-     * 한 채널의 새 영상. 먼저 유튜브 RSS(가벼움), RSS 가 안 되면(유튜브 RSS 가 가끔 404, 형님 2026-11-13 "구독 새 영상이 계속 돌기만")
-     * 채널의 영상 탭 첫 쪽(최신순, 한국어로)에서 15개.
+     * 한 채널의 새 영상(쇼츠는 빼고 영상만). 먼저 유튜브 RSS(가벼움), RSS 가 안 되면(유튜브 RSS 가 가끔 404, 형님 2026-11-13
+     * "구독 새 영상이 계속 돌기만") 채널의 영상 탭 첫 쪽(최신순, 한국어로)에서 15개.
+     * 채널 RSS(channel_id=)에는 쇼츠가 표시 없이 섞여 와서 앱이 쇼츠를 영상 줄로 보여 줬다(형님 2026-12-31 "숏츠인데 니가 영상인 양
+     * 이상하게 보내는 건가"). 그래서 채널의 "영상만" 목록(UULF + 채널 ID 의 UC 뒤)의 RSS 를 받는다(요청 수는 같다).
      */
     private static JSONArray channelNew(final String url) throws Exception {
         try {
-            final JSONArray a = items(FeedInfo.getInfo(yt(), url).getRelatedItems());
-            if (a.length() > 0) return a;
+            final Matcher m = CHANNEL_ID.matcher(url);
+            if (m.find()) {
+                final JSONArray a = videosRss(m.group(1), url);
+                if (a.length() > 0) return a;
+            }
         } catch (Exception ignored) {
         }
         final ChannelInfo ci =
@@ -1017,7 +1086,7 @@ public final class Engine {
             final JSONArray out = new JSONArray();
             for (int i = 0; i < all.length() && i < 15; i++) {
                 final JSONObject o = all.getJSONObject(i);
-                if (o.optString("channel").isEmpty()) o.put("channel", url);   // 앱이 채널별로 거를 수 있게
+                o.put("channel", url);   // 앱이 채널별로 거를 수 있게(구독한 주소 그대로)
                 out.put(o);
             }
             return out;

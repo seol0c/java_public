@@ -74,6 +74,17 @@ public final class Smoke {
             System.out.println("  분류 " + sh.length() + "개, 첫 분류 " + sh.getJSONObject(0).optString("title"));
         }
 
+        // 구독 새 영상(채널의 영상만 목록 RSS). 엔진이 직접 읽는다. 안 되면 영상 탭으로 돌아가므로 경고만 한다
+        final JSONObject fd = call(e, new JSONObject().put("m", "feed")
+                .put("channels", new JSONArray().put("https://www.youtube.com/channel/UC-9-kyTW8ZkZNDHQJ6FgpwQ")
+                        .put("https://www.youtube.com/channel/UCX6OQ3DkcsbYNE6H8uQQuVA")));
+        final JSONArray fi = fd.optJSONArray("items");
+        if (!fd.optBoolean("ok") || fi == null || fi.length() == 0) {
+            System.out.println("::warning::구독 새 영상을 읽지 못했습니다: " + fd.optString("error"));
+        } else {
+            System.out.println("  새 영상 " + fi.length() + "개, 첫 영상 " + fi.getJSONObject(0).optString("title"));
+        }
+
         System.out.println(bad == 0 ? "시험 통과" : "시험 실패 " + bad);
         System.exit(bad == 0 ? 0 : 1);
     }
