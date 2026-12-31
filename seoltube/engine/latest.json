@@ -1,11 +1,11 @@
 {
-  "engine": 81,
+  "engine": 82,
   "api": 1,
   "newpipe": "v0.27.3",
-  "url": "https://github.com/seol0c/java_public/releases/download/seoltube-engine-81/seoltube-engine-81.apk",
-  "sha256": "6ee20c614bb360ac372b393cf950854ad62b89b721ce4d9f2a8932624a84fc3e",
-  "size": 5569553,
-  "sig": "MEYCIQDawI3kA0gMHWdJnr+aLPavLzCTEI0NSMiDnaTObgiWkgIhAILI8XbjKyVyMF7w9NYDqNpMnYDnqDe9eqG4qer/3wcF",
-  "msig": "MEYCIQD8JoIA2Go5Mx3iBBbXpMzVWzupqKW9Zb8yYii6B/+XBQIhAKLFcp7d0Ewr7l2mWVpl7xtuaNKi12D00/aaFl8JeLj4",
-  "built": "2026-12-31T01:07:25Z"
+  "url": "https://github.com/seol0c/java_public/releases/download/seoltube-engine-82/seoltube-engine-82.apk",
+  "sha256": "c3303c601a0e1b9f8430426641748ce29a61c03e1a01a6dd12fd02eefaa6306c",
+  "size": 5571017,
+  "sig": "MEQCIEq40T1BBPELTuu6Nx06l4QQmxy4mjXqmvy56kNDUapSAiB/pWpY1rFJEAyV8CR/Gr4RuxFlP8Xtl/4MGzS2OAEdaw==",
+  "msig": "MEUCIHqgJZaO72yLybNisd7WdwW+d7hSvKCKEELcKM/4H4nqAiEAu6m3JQA3aq5x1161wePfdmypeNPVDLpu3OWFCJwQkkk=",
+  "built": "2026-12-31T11:07:25Z"
 }
